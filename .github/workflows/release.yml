@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release tag version (e.g. v2.4.0)"
+        description: "Release tag version (e.g. v2.6.1)"
         required: true
-        default: "v2.4.0"
+        default: "v2.6.1"
 
 permissions:
   contents: write
@@ -20,17 +20,17 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: web-ui/package-lock.json
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: "1.24"
 
@@ -56,14 +56,14 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          ./scripts/build-release.sh "${RELEASE_VERSION}" --skip-verify --notes "FocusCamera ${RELEASE_VERSION} 录像日历智能标注与原生导出增强版：
-          1. 回放日历多状态圆点标注：区分自动录像（翠绿点）与手动录制（珊瑚红点），无录像日期智能置灰，支持按机位实时过滤可用日期与段数提示
-          2. 原生 MP4 导出位置选择器：macOS / Windows 调用系统原生保存对话框自由选择导出目录与文件名，支持本地高速直拷与一键在文件夹中定位
-          3. 顶栏零跳动三栏布局：大屏搜索、布局与沉浸按钮左移固定，切换视图时中央导航页签绝对居中不跳动
-          4. 磁盘配额智能收敛与断电重连优化：修复后台轮询重置配额问题，优化多设备断电场景下 RTSP 握手并发效率"
+          ./scripts/build-release.sh "${RELEASE_VERSION}" --skip-verify --notes "FocusCamera ${RELEASE_VERSION} 回放管理与多屏稳定性增强版：
+          1. 回放安全删除与批量清空：新增 POST /api/recordings/delete（目录穿越/软链/非 MP4/实时写入保护与空目录清理），支持单条与「清空当前筛选」批量确认删除及内联结果提示
+          2. 回放筛选与顶栏快捷导出：新增最小体积（MB）数字筛选、录制来源（自动/手动）下拉筛选，以及回放视图顶栏左侧一键导出当前 MP4 片段（复用原生保存对话框）
+          3. 多屏回退保护与安全重启接口：断屏回退保留内存与持久化首选显示器 ID，新增 POST /api/displays/reapply（及系统设置「恢复记忆屏」入口）与 POST /api/system/prepare-restart（先刷盘所有录像分片再安全退出）
+          4. 前端构建与布局优化：升级至 Vite 8.3.8，修复窄视口下顶栏导航重叠问题，保持宽屏三栏零偏移居中，并升级 CI/Release 工作流至 Node 24 运行时"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.ver.outputs.version }}
           name: "FocusCamera ${{ steps.ver.outputs.version }}"

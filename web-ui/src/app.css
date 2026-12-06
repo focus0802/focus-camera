@@ -166,6 +166,8 @@ body:has([role="dialog"]) {
   justify-self: end;
   gap: var(--space-1-5);
   flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .header-live-controls {
@@ -229,32 +231,33 @@ body:has([role="dialog"]) {
   flex-shrink: 0;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 1180px) {
   .top-header {
-    gap: var(--space-2);
-    padding: var(--space-1-5) var(--space-2-5);
+    gap: var(--space-1-5);
+    padding: 0.3rem var(--space-2);
+  }
+
+  .header-live-controls {
+    gap: 0.25rem;
+    padding-left: 0.38rem;
   }
 
   .header-actions {
     gap: var(--space-1);
   }
-
-  .win-caption-btn {
-    width: 2.125rem;
-    height: 1.875rem;
-  }
 }
 
-@media (max-width: 740px) {
+@media (max-width: 980px) {
   .top-header {
     display: flex;
     flex-wrap: wrap;
     row-gap: var(--space-1-5);
+    padding: var(--space-1-5) var(--space-2-5);
   }
 
   .brand-area {
     order: 1;
-    flex: 1 1 0%;
+    flex: 1 1 auto;
     min-width: 0;
   }
 
@@ -269,6 +272,11 @@ body:has([role="dialog"]) {
     flex: 1 1 100%;
     width: 100%;
     justify-content: center;
+  }
+
+  .win-caption-btn {
+    width: 2.125rem;
+    height: 1.875rem;
   }
 }
 

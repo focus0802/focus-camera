@@ -1422,7 +1422,7 @@ export function App() {
             variant="ghost"
             size="sm"
             onClick={() => openSystemSettings("general")}
-            title={`系统设置（常规设置 · 多显示器记忆 · 录像与存储策略 · 版本 ${updateStatus?.current_version || "v2.6.0"}）`}
+            title={`系统设置（常规设置 · 多显示器记忆 · 录像与存储策略 · 版本 ${updateStatus?.current_version || "v2.6.1"}）`}
           >
             <Settings size={14} />
             <span>系统设置</span>
