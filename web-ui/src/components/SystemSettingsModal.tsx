@@ -52,6 +52,7 @@ interface SystemSettingsModalProps {
   displaysPayload: DisplaysPayload | null;
   switchingDisplay: boolean;
   onSelectDisplay: (displayId: string) => Promise<void>;
+  onReapplyDisplay: () => Promise<void>;
   onRefreshDisplays: () => Promise<void>;
   recordingConfig: RecordingConfig;
   activeRecordingCount: number;
@@ -73,6 +74,7 @@ export function SystemSettingsModal({
   displaysPayload,
   switchingDisplay,
   onSelectDisplay,
+  onReapplyDisplay,
   onRefreshDisplays,
   recordingConfig,
   activeRecordingCount,
@@ -394,6 +396,19 @@ export function SystemSettingsModal({
                             ? `已连接 ${displays.length} 台显示器`
                             : "单屏模式"}
                         </Badge>
+                        {Boolean(displaysPayload?.preferred_display_id) && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={switchingDisplay}
+                            onClick={() => void onReapplyDisplay()}
+                            title="重新应用已记忆的目标显示器（未连接时自动回退主屏且保留记忆）"
+                          >
+                            <Monitor size={13} />
+                            <span>恢复记忆屏</span>
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           variant="secondary"

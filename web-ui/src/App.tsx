@@ -366,6 +366,25 @@ export function App() {
     []
   );
 
+  const handleReapplyDisplay = useCallback(async () => {
+    setSwitchingDisplay(true);
+    try {
+      const res = await fetch("/api/displays/reapply", {
+        method: "POST",
+      });
+      if (res.ok) {
+        const data: DisplaysPayload = await res.json();
+        if (data.ok) {
+          setDisplaysPayload(data);
+        }
+      }
+    } catch {
+      // ignore transient errors
+    } finally {
+      setSwitchingDisplay(false);
+    }
+  }, []);
+
   useEffect(() => {
     void fetchDisplays();
     const onDisplayChanged = () => {
@@ -2264,6 +2283,7 @@ export function App() {
         displaysPayload={displaysPayload}
         switchingDisplay={switchingDisplay}
         onSelectDisplay={handleSelectDisplay}
+        onReapplyDisplay={handleReapplyDisplay}
         onRefreshDisplays={fetchDisplays}
         recordingConfig={recordingsPayload?.config ?? DEFAULT_REC_CONFIG}
         activeRecordingCount={activeRecordingCount}

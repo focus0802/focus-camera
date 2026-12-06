@@ -219,21 +219,33 @@ func handleNativeDisplayMoved(displayID string) {
 	}
 }
 
-func buildDisplayStatusPayload(store *config.Store) map[string]any {
-	displays := listNativeDisplays()
+func buildDisplayStatusPayloadFromList(store *config.Store, displays []DisplayInfo, fallbackCurrentID string) map[string]any {
+	if displays == nil {
+		displays = []DisplayInfo{}
+	}
 	preferredID := ""
 	if store != nil {
-		preferredID = store.GetPreferredDisplayID()
+		preferredID = strings.TrimSpace(store.GetPreferredDisplayID())
 	}
 	currentID := ""
+	primaryID := ""
 	foundPreferred := false
 	for _, d := range displays {
 		if d.Current {
 			currentID = d.ID
 		}
+		if d.Primary && primaryID == "" {
+			primaryID = d.ID
+		}
 		if preferredID != "" && strings.EqualFold(d.ID, preferredID) {
 			foundPreferred = true
 		}
+	}
+	if currentID == "" {
+		currentID = strings.TrimSpace(fallbackCurrentID)
+	}
+	if currentID == "" {
+		currentID = primaryID
 	}
 	if currentID == "" && len(displays) > 0 {
 		currentID = displays[0].ID
@@ -244,6 +256,71 @@ func buildDisplayStatusPayload(store *config.Store) map[string]any {
 		"preferred_display_id": preferredID,
 		"current_display_id":   currentID,
 		"fallback_used":        preferredID != "" && !foundPreferred,
+	}
+}
+
+func buildDisplayStatusPayload(store *config.Store) map[string]any {
+	return buildDisplayStatusPayloadFromList(store, listNativeDisplays(), "")
+}
+
+func handleDisplayReapply(store *config.Store, listFn func() []DisplayInfo, moveFn func(string) (string, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		preferredID := ""
+		if store != nil {
+			preferredID = strings.TrimSpace(store.GetPreferredDisplayID())
+		}
+		appliedID := ""
+		if preferredID != "" && moveFn != nil {
+			var err error
+			appliedID, err = moveFn(preferredID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+		var displays []DisplayInfo
+		if listFn != nil {
+			displays = listFn()
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(buildDisplayStatusPayloadFromList(store, displays, appliedID))
+	}
+}
+
+func handlePrepareRestart(recMgr *recorder.Manager, scheduleExit func()) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Exit bool `json:"exit"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		activeAfter := 0
+		if recMgr != nil {
+			recMgr.StopAll()
+			activeAfter = recMgr.ActiveRecordingCount()
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":           true,
+			"flushed":      true,
+			"active_after": activeAfter,
+		})
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		if req.Exit && scheduleExit != nil {
+			scheduleExit()
+		}
 	}
 }
 
@@ -968,6 +1045,8 @@ func main() {
 		handleNativeDisplayMoved(req.DisplayID)
 		_ = json.NewEncoder(w).Encode(buildDisplayStatusPayload(store))
 	})
+
+	mux.HandleFunc("/api/displays/reapply", handleDisplayReapply(store, listNativeDisplays, moveNativeWindowToDisplay))
 
 	// 2. API: Scan LAN and return discovered cameras for interactive preview/selection
 	mux.HandleFunc("/api/discover/scan", func(w http.ResponseWriter, r *http.Request) {
@@ -2369,6 +2448,17 @@ func main() {
 			time.Sleep(100 * time.Millisecond)
 			os.Exit(0)
 		}()
+	})
+
+	mux.HandleFunc("/api/system/prepare-restart", func(w http.ResponseWriter, r *http.Request) {
+		handlePrepareRestart(recMgr, func() {
+			go func() {
+				log.Printf("收到 /api/system/prepare-restart 请求，已安全刷盘并准备重启...")
+				recMgr.StopAll()
+				time.Sleep(150 * time.Millisecond)
+				os.Exit(0)
+			}()
+		}).ServeHTTP(w, r)
 	})
 
 	// 8. Static UI files: prefer live workspace web/ directory if present on disk,
