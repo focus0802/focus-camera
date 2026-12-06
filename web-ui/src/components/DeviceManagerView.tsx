@@ -2192,7 +2192,7 @@ export function DeviceManagerView({
                     }
                     setEditingCam({ ...editingCam, ip: nextIP });
                   }}
-                  placeholder="例如：192.168.1.202"
+                  placeholder="例如：192.168.1.100"
                 />
                 <Input
                   label="设备名称"

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,18 +16,43 @@ import (
 	"focus-camera/internal/talk"
 )
 
-func TestLiveCameraEngine(t *testing.T) {
-	livePass := strings.TrimSpace(os.Getenv("FOCUS_CAMERA_PASSWORD"))
-	if livePass == "" {
-		t.Skip("Skipping live hardware test: set FOCUS_CAMERA_PASSWORD to run against physical LAN cameras")
+func parseLiveTestEnv(t *testing.T) (livePass string, subnet string, ips []string) {
+	t.Helper()
+	livePass = strings.TrimSpace(os.Getenv("FOCUS_CAMERA_PASSWORD"))
+	rawIPs := strings.TrimSpace(os.Getenv("FOCUS_CAMERA_TEST_IPS"))
+	if livePass == "" || rawIPs == "" {
+		t.Skip("Skipping live hardware test: set FOCUS_CAMERA_PASSWORD and FOCUS_CAMERA_TEST_IPS to run against physical LAN cameras")
 	}
+	for _, part := range strings.Split(rawIPs, ",") {
+		ip := strings.TrimSpace(part)
+		if ip != "" {
+			ips = append(ips, ip)
+		}
+	}
+	if len(ips) == 0 {
+		t.Skip("Skipping live hardware test: FOCUS_CAMERA_TEST_IPS contains no valid IP entries")
+	}
+	subnet = strings.TrimSpace(os.Getenv("FOCUS_CAMERA_SUBNET"))
+	if subnet == "" {
+		if octets := strings.Split(ips[0], "."); len(octets) >= 3 {
+			subnet = strings.Join(octets[:3], ".")
+		} else {
+			subnet = "192.0.2"
+		}
+	}
+	return livePass, subnet, ips
+}
+
+func TestLiveCameraEngine(t *testing.T) {
+	livePass, liveSubnet, testIPs := parseLiveTestEnv(t)
+	primaryIP := testIPs[0]
 	tmpDir := t.TempDir()
 	tmpCfg := filepath.Join(tmpDir, "cameras.json")
 	store, err := config.NewStore(tmpCfg)
 	if err != nil {
 		t.Fatalf("NewStore error: %v", err)
 	}
-	_ = store.UpdateAppSettings("admin", livePass, "192.168.1", config.RecordingConfig{
+	_ = store.UpdateAppSettings("admin", livePass, liveSubnet, config.RecordingConfig{
 		StorageDir:     filepath.Join(tmpDir, "recordings"),
 		SegmentMinutes: 15,
 		RetentionDays:  7,
@@ -38,12 +64,15 @@ func TestLiveCameraEngine(t *testing.T) {
 		t.Fatalf("Expected empty default cameras, got %d", len(store.GetConfig().Cameras))
 	}
 
-	testCams := []config.Camera{
-		{Name: "1号琴房", IP: "192.168.1.233", Model: "TL-IPC42A-4"},
-		{Name: "2号琴房", IP: "192.168.1.236", Model: "TL-IPC42A-Focus"},
-		{Name: "3号琴房", IP: "192.168.1.202", Model: "TL-IPC42A-Focus"},
+	testCams := make([]config.Camera, 0, len(testIPs))
+	for i, ip := range testIPs {
+		testCams = append(testCams, config.Camera{
+			Name:  fmt.Sprintf("%d号琴房", i+1),
+			IP:    ip,
+			Model: "TL-IPC42A-Focus",
+		})
 	}
-	_, _, err = store.BatchUpsertCameras(testCams, "192.168.1", "admin", livePass)
+	_, _, err = store.BatchUpsertCameras(testCams, liveSubnet, "admin", livePass)
 	if err != nil {
 		t.Fatalf("BatchUpsertCameras error: %v", err)
 	}
@@ -52,11 +81,11 @@ func TestLiveCameraEngine(t *testing.T) {
 	recMgr := recorder.NewManager(store, hub)
 	defer recMgr.StopAll()
 
-	// 1. Test RTSP video + audio streaming AND 1080P MP4 Recording on 192.168.1.236
-	camID := config.MakeID("192.168.1.236")
+	// 1. Test RTSP video + audio streaming AND 1080P MP4 Recording on primary test IP
+	camID := config.MakeID(primaryIP)
 	_ = recMgr.StartManual(camID)
 
-	sub, unsub, err := hub.Subscribe("192.168.1.236", "main", true)
+	sub, unsub, err := hub.Subscribe(primaryIP, "main", true)
 	if err != nil {
 		t.Fatalf("Subscribe error: %v", err)
 	}
@@ -73,16 +102,16 @@ loop:
 			switch pkt[0] {
 			case rtsp.MsgTypeCodecConfig:
 				gotConfig = true
-				t.Logf("[192.168.1.236] Got AVCC CodecConfig (%d bytes)", len(pkt))
+				t.Logf("[%s] Got AVCC CodecConfig (%d bytes)", primaryIP, len(pkt))
 			case rtsp.MsgTypeVideoFrame:
 				if pkt[1] == 1 && !gotKeyframe {
 					gotKeyframe = true
-					t.Logf("[192.168.1.236] Got 1080P H.264 IDR Keyframe (%d bytes)", len(pkt))
+					t.Logf("[%s] Got 1080P H.264 IDR Keyframe (%d bytes)", primaryIP, len(pkt))
 				}
 			case rtsp.MsgTypeAudioPCMA:
 				if !gotAudio {
 					gotAudio = true
-					t.Logf("[192.168.1.236] Got PCMA 8000Hz Audio packet (%d bytes)", len(pkt)-1)
+					t.Logf("[%s] Got PCMA 8000Hz Audio packet (%d bytes)", primaryIP, len(pkt)-1)
 				}
 			case rtsp.MsgTypeStatusJSON:
 				st := string(pkt[1:])
@@ -118,7 +147,7 @@ loop:
 	t.Logf("Verified 1080P + Audio MP4 recording: %s (%d bytes)", segs[0].RelPath, st.Size())
 
 	// 2. Verify Talkback session
-	sess, err := talk.DialTalkSession("192.168.1.236", 8800, "admin", livePass)
+	sess, err := talk.DialTalkSession(primaryIP, 8800, "admin", livePass)
 	if err != nil {
 		t.Fatalf("DialTalkSession error: %v", err)
 	}
@@ -148,19 +177,19 @@ func TestReorderCamerasPersistence(t *testing.T) {
 		t.Fatalf("NewStore err: %v", err)
 	}
 	_, _, err = store.BatchUpsertCameras([]config.Camera{
-		{Name: "1号琴房", IP: "192.168.1.233"},
-		{Name: "2号琴房", IP: "192.168.1.236"},
-		{Name: "14号琴房", IP: "192.168.1.100"},
-	}, "192.168.1", "admin", "unit-test-pass")
+		{Name: "1号琴房", IP: "192.0.2.10"},
+		{Name: "2号琴房", IP: "192.0.2.11"},
+		{Name: "14号琴房", IP: "192.0.2.12"},
+	}, "192.0.2", "admin", "unit-test-pass")
 	if err != nil {
 		t.Fatalf("BatchUpsertCameras err: %v", err)
 	}
 
 	// Reorder so 14号琴房 comes first, then 2号琴房, then 1号琴房
 	err = store.ReorderCameras([]string{
-		config.MakeID("192.168.1.100"),
-		config.MakeID("192.168.1.236"),
-		config.MakeID("192.168.1.233"),
+		config.MakeID("192.0.2.12"),
+		config.MakeID("192.0.2.11"),
+		config.MakeID("192.0.2.10"),
 	})
 	if err != nil {
 		t.Fatalf("ReorderCameras err: %v", err)
@@ -178,10 +207,10 @@ func TestReorderCamerasPersistence(t *testing.T) {
 
 	// Verify re-scanning does not overwrite custom drag order
 	_, _, _ = reloaded.BatchUpsertCameras([]config.Camera{
-		{Name: "1号琴房", IP: "192.168.1.233"},
-		{Name: "2号琴房", IP: "192.168.1.236"},
-		{Name: "14号琴房", IP: "192.168.1.100"},
-	}, "192.168.1", "admin", "unit-test-pass")
+		{Name: "1号琴房", IP: "192.0.2.10"},
+		{Name: "2号琴房", IP: "192.0.2.11"},
+		{Name: "14号琴房", IP: "192.0.2.12"},
+	}, "192.0.2", "admin", "unit-test-pass")
 	camsAfterScan := reloaded.GetConfig().Cameras
 	if camsAfterScan[0].Name != "14号琴房" || camsAfterScan[1].Name != "2号琴房" || camsAfterScan[2].Name != "1号琴房" {
 		t.Fatalf("Custom order lost after BatchUpsertCameras: %+v", camsAfterScan)
@@ -195,17 +224,17 @@ func TestListSegmentsAllDates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore err: %v", err)
 	}
-	_ = store.UpdateAppSettings("admin", "unit-test-pass", "192.168.1", config.RecordingConfig{
+	_ = store.UpdateAppSettings("admin", "unit-test-pass", "192.0.2", config.RecordingConfig{
 		StorageDir:     recDir,
 		SegmentMinutes: 15,
 		RetentionDays:  7,
 		MaxStorageGB:   100,
 	})
 	_, _, _ = store.BatchUpsertCameras([]config.Camera{
-		{Name: "6号琴房", IP: "192.168.1.249"},
-	}, "192.168.1", "admin", "unit-test-pass")
+		{Name: "6号琴房", IP: "192.0.2.24"},
+	}, "192.0.2", "admin", "unit-test-pass")
 
-	camID := config.MakeID("192.168.1.249")
+	camID := config.MakeID("192.0.2.24")
 	dummyBytes := make([]byte, 2048)
 	for _, d := range []string{"2026-10-24", "2026-10-25"} {
 		dir := filepath.Join(recDir, d, camID)
@@ -252,12 +281,9 @@ func TestListSegmentsAllDates(t *testing.T) {
 	}
 }
 
-func TestInspect233And100(t *testing.T) {
-	livePass := strings.TrimSpace(os.Getenv("FOCUS_CAMERA_PASSWORD"))
-	if livePass == "" {
-		t.Skip("Skipping live hardware test: set FOCUS_CAMERA_PASSWORD to run against physical LAN cameras")
-	}
-	cams := discovery.ScanSubnet("192.168.1", "admin", livePass)
+func TestLiveInspectStreamSwitch(t *testing.T) {
+	livePass, liveSubnet, testIPs := parseLiveTestEnv(t)
+	cams := discovery.ScanSubnet(liveSubnet, "admin", livePass)
 	if len(cams) == 0 {
 		t.Fatalf("ScanSubnet returned 0 cameras (sandbox blocked)")
 	}
@@ -265,13 +291,17 @@ func TestInspect233And100(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	store, _ := config.NewStore(filepath.Join(tmpDir, "cameras.json"))
-	_, _, _ = store.BatchUpsertCameras([]config.Camera{
-		{Name: "1号琴房", IP: "192.168.1.233"},
-		{Name: "14号琴房", IP: "192.168.1.100"},
-	}, "192.168.1", "admin", livePass)
+	testCams := make([]config.Camera, 0, len(testIPs))
+	for i, ip := range testIPs {
+		testCams = append(testCams, config.Camera{
+			Name: fmt.Sprintf("%d号琴房", i+1),
+			IP:   ip,
+		})
+	}
+	_, _, _ = store.BatchUpsertCameras(testCams, liveSubnet, "admin", livePass)
 
 	hub := rtsp.NewStreamHub(store)
-	for _, ip := range []string{"192.168.1.233", "192.168.1.100"} {
+	for _, ip := range testIPs {
 		// 1. Open sub stream (simulating All-View wall tile)
 		sub2, unsub2, err := hub.Subscribe(config.MakeID(ip), "sub", false)
 		if err != nil {
@@ -319,23 +349,23 @@ func TestMixedCameraPasswordsPersistence(t *testing.T) {
 	// 2. A factory-default camera with empty password (Password="", NoPassword=true)
 	// 3. A camera with its own unique password (Password="custom-room-3", NoPassword=false)
 	_, _, err = store.BatchUpsertCameras([]config.Camera{
-		{Name: "1号琴房", IP: "192.168.1.101"},
-		{Name: "2号琴房", IP: "192.168.1.102", Password: "", NoPassword: true},
-		{Name: "3号琴房", IP: "192.168.1.103", Password: "custom-room-3"},
-	}, "192.168.1", "admin", "common-studio-pass")
+		{Name: "1号琴房", IP: "192.0.2.101"},
+		{Name: "2号琴房", IP: "192.0.2.102", Password: "", NoPassword: true},
+		{Name: "3号琴房", IP: "192.0.2.103", Password: "custom-room-3"},
+	}, "192.0.2", "admin", "common-studio-pass")
 	if err != nil {
 		t.Fatalf("BatchUpsertCameras err: %v", err)
 	}
 
-	cam1, ok := store.GetCamera("192.168.1.101")
+	cam1, ok := store.GetCamera("192.0.2.101")
 	if !ok || cam1.Password != "common-studio-pass" || cam1.NoPassword {
 		t.Fatalf("Expected cam1 to inherit default password, got: %+v", cam1)
 	}
-	cam2, ok := store.GetCamera("192.168.1.102")
+	cam2, ok := store.GetCamera("192.0.2.102")
 	if !ok || cam2.Password != "" || !cam2.NoPassword {
 		t.Fatalf("Expected cam2 to preserve empty password (NoPassword=true), got: %+v", cam2)
 	}
-	cam3, ok := store.GetCamera("192.168.1.103")
+	cam3, ok := store.GetCamera("192.0.2.103")
 	if !ok || cam3.Password != "custom-room-3" || cam3.NoPassword {
 		t.Fatalf("Expected cam3 to preserve custom password, got: %+v", cam3)
 	}
@@ -343,7 +373,7 @@ func TestMixedCameraPasswordsPersistence(t *testing.T) {
 
 func TestMultiVendorAndHEVCRecording(t *testing.T) {
 	// 1. Verify vendor stream path presets and custom overrides
-	hikCam := config.Camera{IP: "192.168.1.50", Vendor: "hikvision"}
+	hikCam := config.Camera{IP: "192.0.2.50", Vendor: "hikvision"}
 	if got := hikCam.ResolveStreamPath("main"); got != "/Streaming/Channels/101" {
 		t.Fatalf("Expected hikvision main stream path /Streaming/Channels/101, got %s", got)
 	}
@@ -351,7 +381,7 @@ func TestMultiVendorAndHEVCRecording(t *testing.T) {
 		t.Fatalf("Expected hikvision sub stream path /Streaming/Channels/102, got %s", got)
 	}
 
-	dahuaCam := config.Camera{IP: "192.168.1.51", Vendor: "dahua"}
+	dahuaCam := config.Camera{IP: "192.0.2.51", Vendor: "dahua"}
 	if got := dahuaCam.ResolveStreamPath("main"); !strings.Contains(got, "subtype=0") {
 		t.Fatalf("Expected dahua main stream path with subtype=0, got %s", got)
 	}
@@ -359,7 +389,7 @@ func TestMultiVendorAndHEVCRecording(t *testing.T) {
 		t.Fatalf("Expected dahua sub stream path with subtype=1, got %s", got)
 	}
 
-	mercuryCam := config.Camera{IP: "192.168.1.53", Model: "MIPC251C-4"}
+	mercuryCam := config.Camera{IP: "192.0.2.53", Model: "MIPC251C-4"}
 	if got := config.NormalizeVendor(mercuryCam.Vendor, mercuryCam.Model); got != "mercury" {
 		t.Fatalf("Expected MIPC251C-4 model to normalize to mercury, got %s", got)
 	}
@@ -368,12 +398,12 @@ func TestMultiVendorAndHEVCRecording(t *testing.T) {
 	}
 
 	customCam := config.Camera{
-		IP:             "192.168.1.52",
+		IP:             "192.0.2.52",
 		Vendor:         "custom",
-		MainStreamPath: "rtsp://192.168.1.52:8554/xiaomi_living_room",
+		MainStreamPath: "rtsp://192.0.2.52:8554/xiaomi_living_room",
 		SubStreamPath:  "/live/sub",
 	}
-	if got := customCam.ResolveStreamPath("main"); got != "rtsp://192.168.1.52:8554/xiaomi_living_room" {
+	if got := customCam.ResolveStreamPath("main"); got != "rtsp://192.0.2.52:8554/xiaomi_living_room" {
 		t.Fatalf("Expected full custom rtsp URI preserved, got %s", got)
 	}
 	if got := customCam.ResolveStreamPath("sub"); got != "/live/sub" {
@@ -381,7 +411,7 @@ func TestMultiVendorAndHEVCRecording(t *testing.T) {
 	}
 
 	// 2. Verify general default group inference
-	grp, order := config.InferGroupAndOrder("12号机位", "192.168.1.120")
+	grp, order := config.InferGroupAndOrder("12号机位", "192.0.2.120")
 	if grp != "默认分组" || order != 112 {
 		t.Fatalf("Expected group=默认分组 order=112, got group=%s order=%d", grp, order)
 	}
@@ -421,7 +451,7 @@ func TestCameraIPChangeAndRecordingMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore err: %v", err)
 	}
-	_ = store.UpdateAppSettings("admin", "unit-test-pass", "192.168.1", config.RecordingConfig{
+	_ = store.UpdateAppSettings("admin", "unit-test-pass", "192.0.2", config.RecordingConfig{
 		StorageDir:     recDir,
 		SegmentMinutes: 15,
 		RetentionDays:  7,
@@ -429,14 +459,14 @@ func TestCameraIPChangeAndRecordingMigration(t *testing.T) {
 	})
 
 	_, _, err = store.BatchUpsertCameras([]config.Camera{
-		{Name: "8号琴房", IP: "192.168.1.208", Group: "琴房", AutoRecord: true, SortOrder: 80},
-	}, "192.168.1", "admin", "unit-test-pass")
+		{Name: "8号琴房", IP: "192.0.2.208", Group: "琴房", AutoRecord: true, SortOrder: 80},
+	}, "192.0.2", "admin", "unit-test-pass")
 	if err != nil {
 		t.Fatalf("BatchUpsertCameras err: %v", err)
 	}
 
-	oldID := config.MakeID("192.168.1.208")
-	newID := config.MakeID("192.168.1.108")
+	oldID := config.MakeID("192.0.2.208")
+	newID := config.MakeID("192.0.2.108")
 
 	// Create historical recording segment under oldID
 	oldSegDir := filepath.Join(recDir, "2026-10-26", oldID)
@@ -452,9 +482,9 @@ func TestCameraIPChangeAndRecordingMigration(t *testing.T) {
 	defer recMgr.StopAll()
 
 	// Verify gateway & netmask inference
-	gw, mask := discovery.InferGatewayAndNetmask("192.168.1.108")
-	if gw != "192.168.1.1" || mask != "255.255.255.0" {
-		t.Fatalf("Expected gateway=192.168.1.1 mask=255.255.255.0, got gw=%s mask=%s", gw, mask)
+	gw, mask := discovery.InferGatewayAndNetmask("192.0.2.108")
+	if gw != "192.0.2.1" || mask != "255.255.255.0" {
+		t.Fatalf("Expected gateway=192.0.2.1 mask=255.255.255.0, got gw=%s mask=%s", gw, mask)
 	}
 
 	// Update camera IP using UpsertCameraTrackID (passing oldID so it updates in place)
@@ -462,7 +492,7 @@ func TestCameraIPChangeAndRecordingMigration(t *testing.T) {
 	if !ok {
 		t.Fatalf("Expected to find camera %s", oldID)
 	}
-	cam.IP = "192.168.1.108"
+	cam.IP = "192.0.2.108"
 	gotOldID, gotNewID, err := store.UpsertCameraTrackID(cam)
 	if err != nil {
 		t.Fatalf("UpsertCameraTrackID err: %v", err)
@@ -476,7 +506,7 @@ func TestCameraIPChangeAndRecordingMigration(t *testing.T) {
 
 	// Verify oldID is replaced by newID in store with SortOrder preserved
 	updatedCam, ok := store.GetCamera(newID)
-	if !ok || updatedCam.IP != "192.168.1.108" || updatedCam.SortOrder != 80 {
+	if !ok || updatedCam.IP != "192.0.2.108" || updatedCam.SortOrder != 80 {
 		t.Fatalf("Unexpected updated camera after IP change: %+v", updatedCam)
 	}
 

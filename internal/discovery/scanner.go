@@ -828,7 +828,7 @@ func EnsureH264Video(ip, username, password string) error {
 
 type NetworkConfig struct {
 	Proto   string `json:"proto"`   // "static" | "dhcp"
-	IPAddr  string `json:"ipaddr"`  // e.g. "192.168.1.233"
+	IPAddr  string `json:"ipaddr"`  // e.g. "192.168.1.100"
 	Netmask string `json:"netmask"` // e.g. "255.255.255.0"
 	Gateway string `json:"gateway"` // e.g. "192.168.1.1"
 	MAC     string `json:"mac,omitempty"`
