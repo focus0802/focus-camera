@@ -48,9 +48,9 @@ fi
 
 echo "[verify] 4/4 Go unit & invariant tests..."
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  "$GO_BIN" test -mod=vendor -ldflags="-linkmode=external" -v ./internal/updater ./internal/autostart .
+  "$GO_BIN" test -mod=vendor -ldflags="-linkmode=external" -v ./internal/updater ./internal/autostart ./internal/recorder .
 else
-  "$GO_BIN" test -mod=vendor -v ./internal/updater ./internal/autostart .
+  "$GO_BIN" test -mod=vendor -v ./internal/updater ./internal/autostart ./internal/recorder .
 fi
 
 echo "[verify] All checks passed."

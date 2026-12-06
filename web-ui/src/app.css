@@ -1483,6 +1483,46 @@ body:has([role="dialog"]) {
   border-color: var(--accent);
 }
 
+.playback-min-size-field {
+  --number-field-width: 118px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.playback-min-size-field > div {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.playback-min-size-field > div > div:first-child {
+  width: auto;
+  margin-bottom: 0;
+  gap: 0;
+}
+
+.playback-min-size-field label {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.playback-min-size-field > div > div:nth-child(2) {
+  min-height: var(--control-height-sm);
+  height: var(--control-height-sm);
+}
+
+.playback-min-size-field button {
+  width: 1.45rem;
+  height: 1.45rem;
+}
+
+.playback-batch-delete-btn:not(:disabled):hover {
+  border-color: color-mix(in oklab, var(--danger) 50%, var(--border));
+  color: var(--danger);
+  background: color-mix(in oklab, var(--danger) 8%, var(--surface));
+}
+
 /* Integrated 24h Timeline inside Player Card */
 .player-timeline-box {
   padding: 0.4rem 0.65rem 1rem;

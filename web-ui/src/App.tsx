@@ -3,6 +3,7 @@ import {
   ArrowUpDown,
   Camera as CameraIcon,
   Compass,
+  Download,
   Film,
   Maximize2,
   Mic,
@@ -32,9 +33,15 @@ import {
   type RecordingConfig,
   type RecordingState,
   type RecordingsPayload,
+  type SegmentFile,
   type SystemSettingsTab,
   type UpdateStatus,
 } from "./types";
+import {
+  deleteRecordingSegment,
+  exportRecordingSegment,
+  type ExportNotice,
+} from "./lib/recordingExport";
 import { TalkbackSession } from "./lib/audio";
 import { StreamTile } from "./components/StreamTile";
 import { PTZControlPanel, type ZoomSideTab } from "./components/PTZControlPanel";
@@ -191,6 +198,26 @@ export function App() {
   const [recordingsPayload, setRecordingsPayload] = useState<RecordingsPayload | null>(null);
   const [playbackCameraId, setPlaybackCameraId] = useState<string>("");
   const [playbackDate, setPlaybackDate] = useState<string>("");
+  const [activePlaybackSegment, setActivePlaybackSegment] =
+    useState<SegmentFile | null>(null);
+  const [exportingRelPath, setExportingRelPath] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<ExportNotice | null>(null);
+  const exportingPlaybackRef = useRef<boolean>(false);
+
+  const handleExportPlaybackSegment = useCallback(async (seg: SegmentFile) => {
+    if (exportingPlaybackRef.current) return;
+    exportingPlaybackRef.current = true;
+    setExportingRelPath(seg.rel_path);
+    try {
+      const result = await exportRecordingSegment(seg);
+      if (result.notice) {
+        setExportNotice(result.notice);
+      }
+    } finally {
+      exportingPlaybackRef.current = false;
+      setExportingRelPath(null);
+    }
+  }, []);
 
   // Live Wall Filtering & Layout State
   const [gridMode, setGridMode] = useState<GridMode>("all");
@@ -1307,6 +1334,28 @@ export function App() {
               )}
             </div>
           )}
+
+          {activeTab === "playback" && activePlaybackSegment && (
+            <div className="header-live-controls header-playback-controls">
+              <Button
+                variant="primary"
+                size="sm"
+                loading={exportingRelPath === activePlaybackSegment.rel_path}
+                disabled={Boolean(exportingRelPath)}
+                onClick={() =>
+                  void handleExportPlaybackSegment(activePlaybackSegment)
+                }
+                title={`导出当前录像：${activePlaybackSegment.camera_name} (${activePlaybackSegment.date} ${activePlaybackSegment.start_time})`}
+              >
+                <Download size={13} />
+                <span>
+                  {exportingRelPath === activePlaybackSegment.rel_path
+                    ? "导出中…"
+                    : "导出当前片段"}
+                </span>
+              </Button>
+            </div>
+          )}
         </div>
 
         <nav className="main-nav" aria-label="主功能导航">
@@ -1668,15 +1717,18 @@ export function App() {
             onSelectCameraId={setPlaybackCameraId}
             selectedDate={playbackDate}
             onSelectDate={setPlaybackDate}
+            activeSegment={activePlaybackSegment}
+            onActiveSegmentChange={setActivePlaybackSegment}
+            exportingRelPath={exportingRelPath}
+            exportNotice={exportNotice}
+            onDismissExportNotice={() => setExportNotice(null)}
+            onExportSegment={handleExportPlaybackSegment}
             onRefresh={fetchRecordings}
             onOpenFolder={async () => {
               await fetch("/api/recordings/open-folder", { method: "POST" });
             }}
             onDeleteSegment={async (relPath) => {
-              await fetch(`/api/recordings/file?path=${encodeURIComponent(relPath)}`, {
-                method: "DELETE",
-              });
-              await fetchRecordings();
+              await deleteRecordingSegment(relPath);
             }}
             onOpenSettingsModal={() => openSystemSettings("recording")}
           />

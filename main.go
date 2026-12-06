@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -243,6 +244,54 @@ func buildDisplayStatusPayload(store *config.Store) map[string]any {
 		"preferred_display_id": preferredID,
 		"current_display_id":   currentID,
 		"fallback_used":        preferredID != "" && !foundPreferred,
+	}
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":    false,
+		"error": msg,
+	})
+}
+
+func handleRecordingDelete(recMgr *recorder.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if strings.TrimSpace(req.Path) == "" {
+			writeJSONError(w, http.StatusBadRequest, "path is required")
+			return
+		}
+		deletedPath, err := recMgr.DeleteSegment(req.Path)
+		if err != nil {
+			switch {
+			case errors.Is(err, recorder.ErrInvalidRecordingPath):
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+			case errors.Is(err, recorder.ErrRecordingNotFound):
+				writeJSONError(w, http.StatusNotFound, err.Error())
+			case errors.Is(err, recorder.ErrRecordingActive):
+				writeJSONError(w, http.StatusConflict, "当前录像分片正在实时写入，无法删除")
+			default:
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":           true,
+			"deleted_path": deletedPath,
+		})
 	}
 }
 
@@ -1904,6 +1953,10 @@ func main() {
 			}
 			http.ServeContent(w, r, filepath.Base(fullPath), info.ModTime(), f)
 		case http.MethodDelete:
+			if recMgr.IsActiveRecordingPath(fullPath) {
+				writeJSONError(w, http.StatusConflict, "recording is currently active and cannot be deleted")
+				return
+			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -1914,6 +1967,8 @@ func main() {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
 	})
+
+	mux.HandleFunc("/api/recordings/delete", handleRecordingDelete(recMgr))
 
 	mux.HandleFunc("/api/recordings/open-folder", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

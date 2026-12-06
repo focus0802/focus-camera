@@ -3,6 +3,7 @@ package recorder
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -15,6 +16,12 @@ import (
 
 	"focus-camera/internal/config"
 	"focus-camera/internal/rtsp"
+)
+
+var (
+	ErrInvalidRecordingPath = errors.New("invalid recording path")
+	ErrRecordingNotFound    = errors.New("recording not found")
+	ErrRecordingActive      = errors.New("recording is currently active and cannot be deleted")
 )
 
 const minFreeDiskBytes uint64 = 5 * 1024 * 1024 * 1024 // 5 GB emergency free-space floor
@@ -893,12 +900,23 @@ func (m *Manager) ListSegments(dateStr string, filterCamID string) []SegmentItem
 }
 
 func (m *Manager) ResolveSafeFilePath(relPath string) (string, error) {
+	trimmed := strings.TrimSpace(relPath)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: empty path", ErrInvalidRecordingPath)
+	}
+	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+	if strings.HasPrefix(normalized, "/") {
+		return "", fmt.Errorf("%w: absolute path not allowed", ErrInvalidRecordingPath)
+	}
+	cleanRel := filepath.Clean(filepath.FromSlash(normalized))
+	if cleanRel == "." || cleanRel == ".." ||
+		strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) ||
+		filepath.IsAbs(cleanRel) ||
+		filepath.VolumeName(cleanRel) != "" {
+		return "", fmt.Errorf("%w", ErrInvalidRecordingPath)
+	}
 	rc := m.store.GetConfig().Recording
 	storageDir := effectiveStorageDir(rc.StorageDir)
-	cleanRel := filepath.Clean(filepath.FromSlash(relPath))
-	if strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
-		return "", fmt.Errorf("invalid recording path")
-	}
 	absBase, err := filepath.Abs(storageDir)
 	if err != nil {
 		return "", err
@@ -907,10 +925,118 @@ func (m *Manager) ResolveSafeFilePath(relPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !strings.HasPrefix(absTarget, absBase) {
-		return "", fmt.Errorf("path outside storage directory")
+	if absTarget == absBase || !strings.HasPrefix(absTarget, absBase+string(filepath.Separator)) {
+		return "", fmt.Errorf("%w: path outside storage directory", ErrInvalidRecordingPath)
 	}
 	return absTarget, nil
+}
+
+// IsActiveRecordingPath reports whether absPath matches a segment currently written by an active worker.
+func (m *Manager) IsActiveRecordingPath(absPath string) bool {
+	cleanTarget := filepath.Clean(absPath)
+	realTarget, realErr := filepath.EvalSymlinks(cleanTarget)
+
+	rc := m.store.GetConfig().Recording
+	storageDir := effectiveStorageDir(rc.StorageDir)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, w := range m.workers {
+		w.mu.Lock()
+		rel := w.relPath
+		w.mu.Unlock()
+		if rel == "" {
+			continue
+		}
+		wAbs, err := filepath.Abs(filepath.Join(storageDir, filepath.FromSlash(rel)))
+		if err != nil {
+			continue
+		}
+		if filepath.Clean(wAbs) == cleanTarget {
+			return true
+		}
+		if realErr == nil {
+			if realW, err := filepath.EvalSymlinks(wAbs); err == nil && realW == realTarget {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// DeleteSegment validates, protects active writers, removes an archived MP4 segment, and prunes empty parent directories.
+func (m *Manager) DeleteSegment(relPath string) (string, error) {
+	absTarget, err := m.ResolveSafeFilePath(relPath)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(filepath.Ext(absTarget), ".mp4") {
+		return "", fmt.Errorf("%w: only .mp4 segments can be deleted", ErrInvalidRecordingPath)
+	}
+
+	rc := m.store.GetConfig().Recording
+	absBase, err := filepath.Abs(effectiveStorageDir(rc.StorageDir))
+	if err != nil {
+		return "", err
+	}
+
+	info, err := os.Lstat(absTarget)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", ErrRecordingNotFound
+		}
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: symlinks cannot be deleted", ErrInvalidRecordingPath)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("%w: directory cannot be deleted", ErrInvalidRecordingPath)
+	}
+
+	realBase, err := filepath.EvalSymlinks(absBase)
+	if err != nil {
+		return "", err
+	}
+	realParent, err := filepath.EvalSymlinks(filepath.Dir(absTarget))
+	if err != nil {
+		return "", err
+	}
+	if realParent != realBase && !strings.HasPrefix(realParent, realBase+string(filepath.Separator)) {
+		return "", fmt.Errorf("%w: symlink parent outside storage directory", ErrInvalidRecordingPath)
+	}
+
+	if m.IsActiveRecordingPath(absTarget) {
+		return "", ErrRecordingActive
+	}
+
+	if err := os.Remove(absTarget); err != nil {
+		if os.IsNotExist(err) {
+			return "", ErrRecordingNotFound
+		}
+		return "", err
+	}
+
+	dir := filepath.Dir(absTarget)
+	for depth := 0; depth < 2; depth++ {
+		if dir == absBase || !strings.HasPrefix(dir, absBase+string(filepath.Separator)) {
+			break
+		}
+		sub, err := os.ReadDir(dir)
+		if err != nil || len(sub) > 0 {
+			break
+		}
+		if err := os.Remove(dir); err != nil {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
+
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return filepath.ToSlash(strings.TrimSpace(relPath)), nil
+	}
+	return filepath.ToSlash(rel), nil
 }
 
 func (m *Manager) cleanupLoop() {

@@ -14,6 +14,7 @@ import {
   Video,
 } from "lucide-react";
 import type { Camera, RecordingsPayload, SegmentFile } from "../types";
+import type { ExportNotice } from "../lib/recordingExport";
 import type { CalendarDayMarker } from "./arc/calendar/calendar";
 import { DatePicker } from "./arc/date-picker/date-picker";
 import SegmentedControl from "./arc/segmented-control/segmented-control";
@@ -21,6 +22,7 @@ import {
   MorphSelect,
   type MorphSelectOption,
 } from "./arc/morph-select/morph-select";
+import { NumberField } from "./arc/number-field/number-field";
 import { SearchField } from "./arc/search-field/search-field";
 import { Progress } from "./arc/progress/progress";
 import { AnimatedCounter } from "./arc/animated-counter/animated-counter";
@@ -44,6 +46,12 @@ interface PlaybackViewProps {
   onSelectCameraId: (id: string) => void;
   selectedDate: string;
   onSelectDate: (date: string) => void;
+  activeSegment: SegmentFile | null;
+  onActiveSegmentChange: (seg: SegmentFile | null) => void;
+  exportingRelPath: string | null;
+  exportNotice: ExportNotice | null;
+  onDismissExportNotice: () => void;
+  onExportSegment: (seg: SegmentFile) => Promise<void>;
   onRefresh: () => Promise<void>;
   onOpenFolder: () => Promise<void>;
   onDeleteSegment: (relPath: string) => Promise<void>;
@@ -102,6 +110,12 @@ export function PlaybackView({
   onSelectCameraId,
   selectedDate,
   onSelectDate,
+  activeSegment,
+  onActiveSegmentChange,
+  exportingRelPath,
+  exportNotice,
+  onDismissExportNotice,
+  onExportSegment,
   onRefresh,
   onOpenFolder,
   onDeleteSegment,
@@ -109,9 +123,10 @@ export function PlaybackView({
 }: PlaybackViewProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const tableScrollWrapRef = useRef<HTMLDivElement | null>(null);
-  const [modeFilter, setModeFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "completed" | "recording">("all");
+  const [sourceFilter, setSourceFilter] = useState<"all" | "auto" | "manual">("all");
+  const [minSizeMB, setMinSizeMB] = useState<number>(0);
   const [keyword, setKeyword] = useState<string>("");
-  const [activeSegment, setActiveSegment] = useState<SegmentFile | null>(null);
   const [playbackRate, setPlaybackRate] = useState<string>("1");
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [timelineScale, setTimelineScale] = useState<"auto" | "24h">("auto");
@@ -123,33 +138,36 @@ export function PlaybackView({
   const [pageSize, setPageSize] = useState<number>(50);
   const [pendingDeleteSeg, setPendingDeleteSeg] = useState<SegmentFile | null>(null);
   const [deletingSeg, setDeletingSeg] = useState<boolean>(false);
-  const [exportingRelPath, setExportingRelPath] = useState<string | null>(null);
-  const [exportNotice, setExportNotice] = useState<{
-    tone: "success" | "danger";
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState<boolean>(false);
+  const [batchDeleting, setBatchDeleting] = useState<boolean>(false);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  const [deleteNotice, setDeleteNotice] = useState<{
+    tone: "success" | "warning" | "danger";
     title: string;
-    savedPath?: string;
   } | null>(null);
 
   const segments = useMemo(() => {
     const raw = payload?.segments ?? [];
     const q = keyword.trim().toLowerCase();
+    const minBytes = minSizeMB > 0 ? minSizeMB * 1024 * 1024 : 0;
     return raw.filter((s) => {
-      if (modeFilter === "completed" && s.active) return false;
-      if (modeFilter === "recording" && !s.active) return false;
-      if (modeFilter === "manual" && s.mode !== "manual") return false;
-      if (modeFilter === "auto" && s.mode !== "auto") return false;
+      if (statusFilter === "completed" && s.active) return false;
+      if (statusFilter === "recording" && !s.active) return false;
+      if (sourceFilter === "manual" && s.mode !== "manual") return false;
+      if (sourceFilter === "auto" && s.mode !== "auto") return false;
+      if (minBytes > 0 && s.size_bytes < minBytes) return false;
       if (q) {
         const hay = `${s.camera_name} ${s.date} ${s.start_time} ${s.end_time}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [payload?.segments, modeFilter, keyword]);
+  }, [payload?.segments, statusFilter, sourceFilter, minSizeMB, keyword]);
 
   // Reset to page 1 when filter criteria or page size changes
   useEffect(() => {
     setPage(1);
-  }, [selectedCameraId, selectedDate, modeFilter, keyword, pageSize]);
+  }, [selectedCameraId, selectedDate, statusFilter, sourceFilter, minSizeMB, keyword, pageSize]);
 
   // Global sort across all matching segments BEFORE pagination slicing
   const sortedRows = useMemo<TableRowItem[]>(() => {
@@ -184,7 +202,7 @@ export function PlaybackView({
 
   // Select a segment and automatically jump to its page and scroll row into view
   function selectSegmentAndSyncPage(seg: SegmentFile) {
-    setActiveSegment(seg);
+    onActiveSegmentChange(seg);
     const idx = sortedRows.findIndex((r) => r.rel_path === seg.rel_path);
     if (idx >= 0) {
       const targetPage = Math.floor(idx / pageSize) + 1;
@@ -213,7 +231,7 @@ export function PlaybackView({
           matched.end_time !== activeSegment?.end_time ||
           matched.active !== activeSegment?.active
         ) {
-          setActiveSegment(matched);
+          onActiveSegmentChange(matched);
         }
       } else {
         // Prefer the newest segment that already has at least 15s of video so we don't auto-pick a 2s file
@@ -223,8 +241,8 @@ export function PlaybackView({
           sortedRows[0];
         selectSegmentAndSyncPage(preferred);
       }
-    } else {
-      setActiveSegment(null);
+    } else if (activeSegment !== null) {
+      onActiveSegmentChange(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sortedRows, activeSegment]);
@@ -358,6 +376,16 @@ export function PlaybackView({
     return sortedRows.findIndex((s) => s.rel_path === activeSegment.rel_path);
   }, [sortedRows, activeSegment]);
 
+  const deletableSegments = useMemo(
+    () => sortedRows.filter((s) => !s.active),
+    [sortedRows]
+  );
+  const skippedActiveCount = sortedRows.length - deletableSegments.length;
+  const deletableTotalBytes = useMemo(
+    () => deletableSegments.reduce((sum, s) => sum + (s.size_bytes || 0), 0),
+    [deletableSegments]
+  );
+
   async function handleRefresh() {
     setRefreshing(true);
     try {
@@ -367,67 +395,48 @@ export function PlaybackView({
     }
   }
 
-  async function handleExportSegment(seg: SegmentFile) {
-    if (exportingRelPath) return;
-    setExportingRelPath(seg.rel_path);
+  async function handleBatchDeleteConfirmed() {
+    if (batchDeleting || deletableSegments.length === 0) return;
+    const targets = [...deletableSegments];
+    setBatchDeleting(true);
+    setBatchProgress({ done: 0, total: targets.length });
+    let succeeded = 0;
+    let failed = 0;
+    let firstError = "";
     try {
-      const safeTime = seg.start_time.replace(/:/g, "");
-      const suggestedName = `${seg.camera_name}_${seg.date}_${safeTime}.mp4`;
-      const res = await fetch("/api/recordings/export", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          path: seg.rel_path,
-          suggested_name: suggestedName,
-        }),
-      });
-      const rawText = await res.text();
-      let data: {
-        ok?: boolean;
-        cancelled?: boolean;
-        path?: string;
-        error?: string;
-      } = {};
-      try {
-        data = JSON.parse(rawText) as typeof data;
-      } catch {
-        if (res.status === 404) {
-          setExportNotice({
-            tone: "danger",
-            title: "导出失败：当前运行的客户端程序尚未包含新版导出接口，请重启 FocusCamera 客户端后再试",
-          });
-          return;
+      for (let i = 0; i < targets.length; i++) {
+        try {
+          await onDeleteSegment(targets[i].rel_path);
+          succeeded++;
+        } catch (err) {
+          failed++;
+          if (!firstError) {
+            firstError = err instanceof Error ? err.message : "删除失败";
+          }
         }
-        setExportNotice({
-          tone: "danger",
-          title: `导出失败：服务端返回异常响应 (${res.status})`,
-        });
-        return;
+        setBatchProgress({ done: i + 1, total: targets.length });
       }
-      if (!res.ok || !data.ok) {
-        setExportNotice({
-          tone: "danger",
-          title: `导出失败：${data.error || "无法写入目标文件"}`,
-        });
-        return;
-      }
-      if (data.cancelled) {
-        return;
-      }
-      if (data.path) {
-        setExportNotice({
+      await onRefresh();
+      setBatchDeleteOpen(false);
+      if (failed === 0) {
+        setDeleteNotice({
           tone: "success",
-          title: `已导出 MP4 至：${data.path}`,
-          savedPath: data.path,
+          title: `已清空当前筛选下的 ${succeeded} 个录像分片`,
+        });
+      } else if (succeeded > 0) {
+        setDeleteNotice({
+          tone: "warning",
+          title: `批量删除完成：成功 ${succeeded} 个，失败 ${failed} 个（${firstError}）`,
+        });
+      } else {
+        setDeleteNotice({
+          tone: "danger",
+          title: `批量删除失败：${firstError || "未能删除选中录像分片"}`,
         });
       }
-    } catch (err) {
-      setExportNotice({
-        tone: "danger",
-        title: `导出失败：${err instanceof Error ? err.message : "网络请求异常"}`,
-      });
     } finally {
-      setExportingRelPath(null);
+      setBatchDeleting(false);
+      setBatchProgress(null);
     }
   }
 
@@ -509,7 +518,7 @@ export function PlaybackView({
               data-play-trigger="true"
               data-active-play={isCurrent ? "true" : undefined}
               className={`table-action-btn ${isCurrent ? "table-action-btn--active" : ""}`}
-              onClick={() => setActiveSegment(row)}
+              onClick={() => onActiveSegmentChange(row)}
               aria-label={`回放 ${rowDesc}`}
             >
               <Play size={12} />
@@ -519,7 +528,7 @@ export function PlaybackView({
               type="button"
               className="table-action-btn"
               disabled={Boolean(exportingRelPath)}
-              onClick={() => void handleExportSegment(row)}
+              onClick={() => void onExportSegment(row)}
               aria-label={`导出 ${rowDesc} MP4`}
               title="选择目标文件夹导出标准 1080P MP4 录像文件"
             >
@@ -529,9 +538,10 @@ export function PlaybackView({
             <button
               type="button"
               className="table-action-btn table-action-btn--danger"
+              disabled={Boolean(row.active) || deletingSeg || batchDeleting}
               onClick={() => setPendingDeleteSeg(row)}
               aria-label={`删除 ${rowDesc} 录像分片`}
-              title="删除此录像分片"
+              title={row.active ? "实时写入中的分片不可删除" : "删除此录像分片"}
             >
               <Trash2 size={12} />
             </button>
@@ -630,15 +640,45 @@ export function PlaybackView({
 
             <div className="segmented-field segmented-field--inline">
               <SegmentedControl
-                label="录像状态与类型筛选"
-                value={modeFilter}
-                onValueChange={setModeFilter}
+                label="录像状态筛选"
+                value={statusFilter}
+                onValueChange={(v) => setStatusFilter(v as "all" | "completed" | "recording")}
                 options={[
                   { value: "all", label: "全部" },
                   { value: "completed", label: "已完结" },
                   { value: "recording", label: "录制中" },
-                  { value: "manual", label: "手动" },
                 ]}
+              />
+            </div>
+
+            <div className="morph-select-inline">
+              <MorphSelect
+                label="录制来源"
+                hideLabel
+                className="morph-select--compact"
+                searchable={false}
+                panelWidth={148}
+                items={[
+                  { value: "all", label: "全部来源" },
+                  { value: "auto", label: "自动录像" },
+                  { value: "manual", label: "手动录制" },
+                ]}
+                value={sourceFilter}
+                onValueChange={(v) => setSourceFilter(v as "all" | "auto" | "manual")}
+              />
+            </div>
+
+            <div className="playback-min-size-field">
+              <NumberField
+                label="最小体积"
+                size="sm"
+                min={0}
+                max={10240}
+                step={1}
+                suffix=" MB"
+                limitHint={false}
+                value={minSizeMB}
+                onValueChange={setMinSizeMB}
               />
             </div>
           </div>
@@ -702,17 +742,39 @@ export function PlaybackView({
                 <Clock size={13} />
                 <span>策略设置</span>
               </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="playback-batch-delete-btn"
+                disabled={deletableSegments.length === 0 || batchDeleting || deletingSeg}
+                onClick={() => setBatchDeleteOpen(true)}
+                title="清空当前筛选结果中已完结的录像分片（自动跳过实时写入分片）"
+              >
+                <Trash2 size={13} />
+                <span>
+                  清空当前筛选{deletableSegments.length > 0 ? ` (${deletableSegments.length})` : ""}
+                </span>
+              </Button>
             </div>
           </div>
         </div>
       </section>
+
+      {deleteNotice && (
+        <Alert
+          open={Boolean(deleteNotice)}
+          tone={deleteNotice.tone}
+          title={deleteNotice.title}
+          onDismiss={() => setDeleteNotice(null)}
+        />
+      )}
 
       {exportNotice && (
         <Alert
           open={Boolean(exportNotice)}
           tone={exportNotice.tone}
           title={exportNotice.title}
-          onDismiss={() => setExportNotice(null)}
+          onDismiss={onDismissExportNotice}
         >
           {exportNotice.savedPath ? (
             <span className="export-alert-actions">
@@ -730,7 +792,11 @@ export function PlaybackView({
       )}
 
       {/* Main Playback Split: Left (1080P Player + Smart Timeline + Controls) | Right (Full-Height Scrollable Paged Table) */}
-      {segments.length === 0 && !keyword && modeFilter === "all" ? (
+      {segments.length === 0 &&
+      !keyword &&
+      statusFilter === "all" &&
+      sourceFilter === "all" &&
+      minSizeMB <= 0 ? (
         <div className="panel-card">
           <EmptyState
             icon={<Video width={24} height={24} strokeWidth={1.6} />}
@@ -926,7 +992,7 @@ export function PlaybackView({
                 <button
                   type="button"
                   disabled={Boolean(exportingRelPath)}
-                  onClick={() => void handleExportSegment(activeSegment)}
+                  onClick={() => void onExportSegment(activeSegment)}
                   className="export-mp4-link"
                   title="选择文件夹并导出当前 1080P MP4 录像分片"
                 >
@@ -1044,10 +1110,22 @@ export function PlaybackView({
                 size="sm"
                 loading={deletingSeg}
                 onClick={async () => {
+                  const target = pendingDeleteSeg;
                   setDeletingSeg(true);
                   try {
-                    await onDeleteSegment(pendingDeleteSeg.rel_path);
+                    await onDeleteSegment(target.rel_path);
+                    await onRefresh();
                     setPendingDeleteSeg(null);
+                    setDeleteNotice({
+                      tone: "success",
+                      title: `已删除录像分片：${target.camera_name} (${target.date} ${target.start_time})`,
+                    });
+                  } catch (err) {
+                    setPendingDeleteSeg(null);
+                    setDeleteNotice({
+                      tone: "danger",
+                      title: `删除失败：${err instanceof Error ? err.message : "未知错误"}`,
+                    });
                   } finally {
                     setDeletingSeg(false);
                   }
@@ -1055,6 +1133,53 @@ export function PlaybackView({
               >
                 <Trash2 size={14} />
                 <span>确认永久删除</span>
+              </Button>
+            </div>
+          </DialogContent>
+        )}
+      </Dialog>
+
+      {/* @uiarc/dialog Batch Clear Filtered Segments Confirmation Modal */}
+      <Dialog
+        open={batchDeleteOpen}
+        onOpenChange={(open) => {
+          if (!open && !batchDeleting) setBatchDeleteOpen(false);
+        }}
+      >
+        {batchDeleteOpen && (
+          <DialogContent
+            title="清空当前筛选录像"
+            description={`确定永久删除当前筛选结果中的 ${deletableSegments.length} 个已完结录像分片（共 ${formatBytes(
+              deletableTotalBytes
+            )}）吗？${
+              skippedActiveCount > 0
+                ? `另有 ${skippedActiveCount} 个正在实时写入的分片将自动跳过保护。`
+                : "此操作不可撤销。"
+            }`}
+          >
+            <div className="manual-cam-actions">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={batchDeleting}
+                onClick={() => setBatchDeleteOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                loading={batchDeleting}
+                onClick={() => void handleBatchDeleteConfirmed()}
+              >
+                <Trash2 size={14} />
+                <span>
+                  {batchProgress
+                    ? `正在删除 ${batchProgress.done} / ${batchProgress.total}…`
+                    : `确认删除 (${deletableSegments.length})`}
+                </span>
               </Button>
             </div>
           </DialogContent>
