@@ -766,3 +766,98 @@ func TestReleaseScriptInvariants(t *testing.T) {
 		t.Fatalf("%s must never rm -rf dist or $OUT_DIR (runtime cameras.json & recordings live there)", scriptPath)
 	}
 }
+
+func isTestHookIdent(name string) bool {
+	return strings.HasSuffix(name, "ForTest") ||
+		strings.HasSuffix(name, "TestOnly") ||
+		strings.Contains(name, "ForTesting")
+}
+
+func TestNoTestHooksInProdGoCode(t *testing.T) {
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		slash := filepath.ToSlash(path)
+		if d.IsDir() {
+			switch slash {
+			case ".git", "vendor", "dist", "recordings", "web", "web-ui":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(slash, ".go") || strings.HasSuffix(slash, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.FuncDecl:
+				if isTestHookIdent(node.Name.Name) {
+					t.Fatalf("%s defines test hook %q in non-test Go code; use unexported seams or interfaces in *_test.go", slash, node.Name.Name)
+				}
+			case *ast.TypeSpec:
+				if isTestHookIdent(node.Name.Name) {
+					t.Fatalf("%s defines test-only type %q in non-test Go code", slash, node.Name.Name)
+				}
+			case *ast.ValueSpec:
+				for _, id := range node.Names {
+					if isTestHookIdent(id.Name) {
+						t.Fatalf("%s defines test-only var/const %q in non-test Go code", slash, id.Name)
+					}
+				}
+			case *ast.Field:
+				for _, id := range node.Names {
+					if isTestHookIdent(id.Name) {
+						t.Fatalf("%s defines test-only struct field %q in non-test Go code", slash, id.Name)
+					}
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkDir error: %v", err)
+	}
+}
+
+func TestSingleRecordingExportCallSite(t *testing.T) {
+	var callSites []string
+	err := filepath.WalkDir(filepath.Join("web-ui", "src"), func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		slash := filepath.ToSlash(path)
+		if !strings.HasSuffix(slash, ".ts") && !strings.HasSuffix(slash, ".tsx") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for idx, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
+				continue
+			}
+			if strings.Contains(line, `"/api/recordings/export"`) || strings.Contains(line, `'/api/recordings/export'`) {
+				callSites = append(callSites, slash+":"+strconv.Itoa(idx+1))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkDir web-ui/src: %v", err)
+	}
+	if len(callSites) > 1 {
+		t.Fatalf("duplicate /api/recordings/export call sites detected (%v); extract a single shared export helper", callSites)
+	}
+}

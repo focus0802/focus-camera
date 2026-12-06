@@ -341,6 +341,8 @@ export default [
       },
     },
     rules: {
+      "no-dupe-else-if": "error",
+      "no-unreachable": "error",
       "focus/no-native-dialogs": "error",
       "focus/no-raw-html-controls": "error",
       "focus/no-anchor-download": "error",
