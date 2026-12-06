@@ -851,7 +851,11 @@ func (w *webview) MoveToDisplay(displayID string) (string, bool) {
 		if target.id == "" {
 			return moveRes{}
 		}
-		w.preferredDisplayID = target.id
+		if found || normalizeDisplayID(displayID) == "" {
+			w.preferredDisplayID = target.id
+		} else {
+			w.preferredDisplayID = normalizeDisplayID(displayID)
+		}
 		w.applyMonitorBounds(target, false)
 		return moveRes{id: target.id, found: found}
 	}

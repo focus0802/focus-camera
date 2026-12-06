@@ -19,6 +19,9 @@ cd web-ui && npm install && cd ..
 
 # 2. 本地生成 macOS / Windows 桌面客户端与 dist/version.json（保留 Windows 符号防误报）
 ./scripts/build-release.sh v2.6.0
+
+# 3. （可选）启用本地 Git 提交前自动校验钩子（执行 ./scripts/verify.sh --no-build）
+git config core.hooksPath .githooks
 ```
 
 ## 发布新版本（GitHub Releases 自动更新）

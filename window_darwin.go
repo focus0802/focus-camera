@@ -775,7 +775,11 @@ static char* moveMacOSWindowToDisplay(const char *cDisplayID) {
 		if (target) {
 			appliedID = displayIDForScreen(target);
 			if (g_appDelegate) {
-				g_appDelegate.preferredDisplayID = appliedID;
+				if (found || targetID.length == 0) {
+					g_appDelegate.preferredDisplayID = appliedID;
+				} else {
+					g_appDelegate.preferredDisplayID = targetID;
+				}
 				if (g_appDelegate.window) {
 					[g_appDelegate applyScreenFrame:target animate:YES notifyBackend:NO];
 				}

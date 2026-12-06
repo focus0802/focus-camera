@@ -626,6 +626,19 @@ func TestMultiMonitorInvariants(t *testing.T) {
 		t.Fatalf("applicationDidChangeScreenParameters: must preserve preferred_display_id via notifyBackend:NO")
 	}
 
+	moveStart := strings.Index(darwin, "static char* moveMacOSWindowToDisplay(")
+	if moveStart < 0 {
+		t.Fatalf("window_darwin.go missing moveMacOSWindowToDisplay")
+	}
+	moveEnd := strings.Index(darwin[moveStart:], "\nstatic ")
+	moveBody := darwin[moveStart:]
+	if moveEnd > 0 {
+		moveBody = darwin[moveStart : moveStart+moveEnd]
+	}
+	if !strings.Contains(moveBody, "g_appDelegate.preferredDisplayID = targetID;") {
+		t.Fatalf("moveMacOSWindowToDisplay must preserve targetID in g_appDelegate.preferredDisplayID when !found")
+	}
+
 	wv2Path := filepath.Join("vendor", "github.com", "jchv", "go-webview2", "webview.go")
 	if wv2Bytes, err := os.ReadFile(wv2Path); err == nil {
 		wv2 := string(wv2Bytes)
@@ -635,10 +648,16 @@ func TestMultiMonitorInvariants(t *testing.T) {
 			t.Fatalf("parse %s: %v", wv2Path, err)
 		}
 		var applyMonitorFn *ast.FuncDecl
+		var moveToDisplayFn *ast.FuncDecl
 		var wmDisplayCase *ast.CaseClause
 		ast.Inspect(f, func(n ast.Node) bool {
-			if fn, ok := n.(*ast.FuncDecl); ok && fn.Name.Name == "applyMonitorBounds" {
-				applyMonitorFn = fn
+			if fn, ok := n.(*ast.FuncDecl); ok {
+				switch fn.Name.Name {
+				case "applyMonitorBounds":
+					applyMonitorFn = fn
+				case "MoveToDisplay":
+					moveToDisplayFn = fn
+				}
 			}
 			if cc, ok := n.(*ast.CaseClause); ok && len(cc.List) == 1 && exprDotName(cc.List[0]) == "w32.WMDisplayChange" {
 				wmDisplayCase = cc
@@ -647,6 +666,25 @@ func TestMultiMonitorInvariants(t *testing.T) {
 		})
 		if applyMonitorFn == nil || applyMonitorFn.Body == nil {
 			t.Fatalf("%s missing applyMonitorBounds", wv2Path)
+		}
+		if moveToDisplayFn == nil || moveToDisplayFn.Body == nil {
+			t.Fatalf("%s missing MoveToDisplay", wv2Path)
+		}
+		preservesOnFallback := false
+		ast.Inspect(moveToDisplayFn.Body, func(n ast.Node) bool {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+				return true
+			}
+			if exprDotName(as.Lhs[0]) == "w.preferredDisplayID" {
+				if call, ok := as.Rhs[0].(*ast.CallExpr); ok && exprDotName(call.Fun) == "normalizeDisplayID" {
+					preservesOnFallback = true
+				}
+			}
+			return true
+		})
+		if !preservesOnFallback {
+			t.Fatalf("%s MoveToDisplay must preserve normalizeDisplayID(displayID) in w.preferredDisplayID when !found", wv2Path)
 		}
 		var minPos, maxPos, setWindowPos token.Pos
 		ast.Inspect(applyMonitorFn.Body, func(n ast.Node) bool {
